@@ -7,10 +7,30 @@ Conventions for writing the tutorial and setup README files in this project.
 - Write all content as GitHub-flavored markdown (`.md`).
 - Use lowercase, hyphenated file names.
 - Prefix each file name with a two-digit order number that reflects the sequence a
-  reader should follow, e.g. `00-install-ops-manager.md`, `01-configure-backup.md`.
-  Use gaps if helpful (e.g. `10-`, `20-`) so new guides can be inserted later.
+  reader should follow, e.g. `00-install-ops-manager.md`, `10-provision-new.md`.
+  Use multiples of 10 for required guides and a trailing 5 for optional ones.
 - Each guide starts with a single top-level `#` heading that names the guide.
 - Add a short intro sentence under the title stating what the reader will accomplish.
+
+## Tone: instruction style, concise
+
+- Write in imperative, instruction style: "Run the command.", "Open the Deployment page."
+- Be concise. One action per step. Cut background, motivation, and narrative.
+- Prefer a command or a UI path over a paragraph of explanation.
+- State expected output in one line after a command that matters.
+- Explain a concept only when the reader cannot proceed without it, in one or two sentences.
+- No marketing language, no filler, no repeated warnings. Put each warning once, at the step it applies to.
+
+## Callouts
+
+- Use GitHub alert syntax for warnings: `> [!WARNING]`, `> [!CAUTION]`, `> [!NOTE]`.
+  GitHub renders them natively. `index.html` renders them as amber, red, and blue boxes.
+- Use `[!WARNING]` for test-only and risky steps, `[!CAUTION]` for data loss or lockout.
+
+## Optional guides
+
+- A file prefix ending in 5 (e.g. `45-`) marks an optional guide. Say "Optional" in the
+  intro sentence and in the `README.md` table.
 
 ## Structure of a tutorial
 

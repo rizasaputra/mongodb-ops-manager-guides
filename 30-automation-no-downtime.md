@@ -1,36 +1,67 @@
-# Change a Runtime Parameter with No Downtime
+# Change a Parameter with No Downtime
 
-This guide walks you through using Ops Manager automation to change a running MongoDB parameter — the slow-query threshold — and confirming the replica set stays available the whole time.
+Use Ops Manager automation to change `slowOpThresholdMs` on the `new-rs0` replica set, and confirm writes keep succeeding during the change.
 
 ## Overview
 
-You will change the `slowOpThresholdMs` parameter on the replica set you deployed in `10-provision-new.md`, using the Ops Manager console. Ops Manager applies the change as a **rolling restart**: it updates one member at a time and always keeps a primary available, so the replica set stays online. During the restart the primary steps down and the set elects a new one — you can watch the **PRIMARY** move on the Deployment page. You will run a continuous write loop during the change; with retryable writes on (the default), writes keep succeeding through the failover. A brief latency bump on one write is possible, but with a fast election it may not be visible at all.
+You will:
 
-`slowOpThresholdMs` sets the threshold, in milliseconds, above which an operation is logged as slow (and, with profiling on, recorded in the profiler). The default is 100 ms.
+1. Start a write loop that runs during the change.
+2. Change `slowOpThresholdMs` from the default `100` to `200` in the console.
+3. Watch Ops Manager apply the change as a rolling restart.
+4. Confirm the new value and that no write failed.
 
-This guide assumes you completed `10-provision-new.md` and have a healthy three-member replica set (`new-rs0`) under Project A. See the official docs for [Edit a Deployment's Configuration](https://www.mongodb.com/docs/ops-manager/current/tutorial/edit-deployment/) and [Restart Processes](https://www.mongodb.com/docs/ops-manager/current/tutorial/restart-processes/) for reference.
+Ops Manager restarts one member at a time and keeps a primary available. The primary steps down once, and the replica set elects a new one. Retryable writes (on by default) retry the in-flight write on the new primary, so the write loop keeps succeeding.
+
+`slowOpThresholdMs` is the time in milliseconds above which MongoDB logs an operation as slow.
 
 ## Prerequisites
 
-- A healthy three-member replica set `new-rs0` under Project A, all members at goal state (from `10-provision-new.md`).
-- Access to the Ops Manager console with rights to modify the deployment.
-- `mongosh` available on a host that can reach the replica set, to run the availability check.
-- The replica set connection string, e.g. `mongodb://new-1.example.dev:27017,new-2.example.dev:27017,new-3.example.dev:27017/?replicaSet=new-rs0`.
+- Ops Manager 9.0 running, with the `new-rs0` replica set (MongoDB 9.0 Enterprise) deployed by Automation, all three members at goal state.
+- A console user with rights to modify the deployment (for example Project Owner).
+- SSH access to the primary node of `new-rs0`.
+- `mongosh` on that node. If it is missing, create `/etc/yum.repos.d/mongodb-enterprise-9.0.repo`:
+
+  ```ini
+  [mongodb-enterprise-9.0]
+  name=MongoDB Enterprise Repository
+  baseurl=https://repo.mongodb.com/yum/redhat/$releasever/mongodb-enterprise/9.0/$basearch/
+  gpgcheck=1
+  enabled=1
+  gpgkey=https://pgp.mongodb.com/server-9.asc
+  ```
+
+  Then run:
+
+  ```bash
+  sudo dnf install -y mongodb-mongosh
+  ```
+
+For reference, see [Edit a Deployment's Configuration](https://www.mongodb.com/docs/ops-manager/current/tutorial/edit-deployment/).
 
 ## Steps
 
-### 1. Start a continuous write loop (availability check)
+### 1. Connect to the primary and check the current value
 
-Before making the change, start a loop that writes once per second and prints whether each write succeeded. Leave this running in a separate terminal for the whole change so you can watch availability.
+1. In the project, click **Deployment**, then the **Processes** tab. Note the member labeled **PRIMARY**.
+2. SSH to that node. Run every command in this guide on it.
+3. Check the current value:
 
-Connect with `mongosh` using the full replica set connection string so the driver can fail over automatically:
+   ```bash
+   mongosh --quiet "mongodb://localhost:27017/?replicaSet=new-rs0" --eval "db.getProfilingStatus().slowms"
+   ```
+
+   Expected: `100`.
+
+Keep `?replicaSet=new-rs0` in every connection string. When this node steps down during the change, the driver follows the new primary. Without it, writes fail until this node is primary again.
+
+### 2. Start the write loop
+
+Open a second SSH session to the same node. Keep the loop running for the whole guide.
 
 ```bash
-mongosh "mongodb://new-1.example.dev:27017,new-2.example.dev:27017,new-3.example.dev:27017/?replicaSet=new-rs0"
+mongosh "mongodb://localhost:27017/?replicaSet=new-rs0"
 ```
-
-In the `mongosh` shell, run this loop. It records how long each write takes and prints
-the latency, so a failover shows up as a longer-than-usual write rather than an error:
 
 ```javascript
 while (true) {
@@ -45,88 +76,55 @@ while (true) {
 }
 ```
 
-You should see a steady stream of `write OK` with low latency (typically single- to
-low-double-digit milliseconds). Keep this running.
+Expected: one `write OK` line per second, with low latency.
 
-**About retryable writes:** MongoDB enables retryable writes by default
-(`retryWrites=true`) with modern drivers, and `mongosh` uses one. When the primary
-steps down during the rolling restart, the driver automatically retries the in-flight
-write once against the newly elected primary. As a result you will most likely see the
-write **succeed** with a higher latency (the time spent waiting for the election)
-rather than a `WRITE FAILED` line. That elevated latency is the visible signature of
-the failover.
+### 3. Change `slowOpThresholdMs`
 
-### 2. Open the deployment for editing
+1. In the project, click **Deployment**.
+2. On the `new-rs0` row, click **Modify**.
+3. Scroll to **Advanced Configuration Options**. Click **Add Option**.
+4. Select `slowOpThresholdMs`. Enter `200`.
+5. Click **Add**, then **Save**.
+6. Click **Review & Deploy**, then **Confirm & Deploy**.
 
-In the Ops Manager console:
+### 4. Watch the rolling restart
 
-1. Select your organization and Project A.
-2. Click **Deployment** in the sidebar. The deployment list shows your clusters and
-   replica sets, including `new-rs0`. 
-3. On the `new-rs0` row, click **Modify** button (some versions label this **Edit Config**). This opens the replica set's configuration.
+1. On the **Deployment** page, click button **VIEW STATUS** from the deployment notification panel at the top and watch the members restart one at a time. The **PRIMARY** label moves to another member once.
 
-### 3. Set the slow-query threshold
+![Automation status window](img/automation.png)
 
-1. Scroll to **Advanced Configuration Options**.
-2. Click **Add Option**.
-3. Select the `slowOpThresholdMs` option.
-4. Enter the new value, for example `200` (log operations slower than 200 ms).
-5. Add the option so it applies to every mongod process in the replica set. Click **Save**.
+2. In the write loop, check every line.
 
-### 4. Review and deploy
+Expected:
 
-1. Click **Review & Deploy** then **Confirm & Deploy**.
+- Every line is `write OK`.
+- One write may take longer (a few hundred milliseconds to a few seconds) during the election. With a 1-second loop, the election often finishes between two writes, so you may see no slow write at all.
 
-Ops Manager now applies the change with a rolling restart: it updates the members one at a time and always keeps a primary available. During the restart a member may briefly step down, triggering a fast election, but the replica set as a whole stays writable.
+![Write loop](img/write-loop.png)
 
-### 5. Watch the write loop during deployment
-
-As Ops Manager restarts each member, the rolling restart forces the current primary to
-step down and the replica set to elect a new one. The clearest proof of this is on the
-**Deployment** page: watch the **PRIMARY** badge move from one member to another while the
-set stays writable. That failover is the whole point — it happens with no downtime.
-
-Meanwhile, switch to the terminal running the write loop from step 1. You *may* catch one
-write reporting a higher latency (a few hundred milliseconds to a few seconds) while the
-driver retries against the newly elected primary. But do not be surprised if you see no
-blip at all: elections in a small healthy replica set are fast, and with a 1-second loop
-the failover often completes between two writes, so no single write lands on it. Either
-way the loop keeps printing `write OK` — because retryable writes are on by default, a
-failover becomes a slightly slower `write OK` rather than a `WRITE FAILED`.
-
-This is the "no downtime" demonstration: the primary changed over (visible on the
-Deployment page) and every write still succeeded through the configuration change. A
-visible latency bump is possible but not guaranteed.
+Wait until `new-rs0` returns to goal state. Then stop the loop with `Ctrl+C`.
 
 ## Verification
 
-- On the **Deployment** page, `new-rs0` returns to **goal state reached** with one **PRIMARY** and two **SECONDARY** members. During the rolling restart you should have seen the **PRIMARY** move to a different member — that is the failover, and the main proof of no downtime.
-- The write loop from step 1 kept printing `write OK` throughout. You may or may not see a single elevated-latency write during the failover; a fast election with a 1-second loop often produces no visible blip. Stop it with `Ctrl+C`.
-- Confirm the parameter actually changed. `slowOpThresholdMs` is not readable via
-  `getParameter` (that returns `InvalidOptions: no option found to get`); it is the slow
-  operation threshold, so read it back through the profiling status instead. Connect and
-  check `slowms`:
+1. `new-rs0` is at goal state, with one PRIMARY and two SECONDARY members. The PRIMARY may now be a different member than the node you are on.
+2. The write loop shows no `WRITE FAILED` line.
+3. The new value is applied:
 
-  ```bash
-  mongosh "mongodb://new-1.example.dev:27017/?replicaSet=new-rs0"
-  ```
+   ```bash
+   mongosh --quiet "mongodb://localhost:27017/?replicaSet=new-rs0" --eval "db.getProfilingStatus().slowms"
+   ```
 
-  ```javascript
-  db.getProfilingStatus()
-  ```
+   Expected: `200`.
 
-  The output should show `slowms: 200` (the value you set). Ops Manager applies the option
-  to every process, so any database's profiling status reports the same `slowms`.
+Clean up:
 
-- Optionally, clean up the test data:
-
-  ```javascript
-  db.getSiblingDB("downtime_test").dropDatabase()
-  ```
+```bash
+mongosh --quiet "mongodb://localhost:27017/?replicaSet=new-rs0" --eval 'db.getSiblingDB("downtime_test").dropDatabase()'
+```
 
 ## Troubleshooting
 
-- **Write loop shows sustained `WRITE FAILED` lines (not just one slow write)**: retryable writes should turn a single failover into a slow `write OK`, so repeated failures mean something is wrong. Check the **Deployment** page for a member stuck off goal state. A healthy rolling restart keeps a majority available; sustained failures suggest more than one member is down at once. Confirm all three members were healthy before you started.
-- **Change does not deploy**: make sure you clicked **Confirm & Deploy** and that all Agents are reporting in. A change stays pending until every relevant Agent reaches goal state.
-- **`getParameter` shows the old value**: confirm the deploy finished (goal state reached) and that you added the option to the whole replica set, not a single process you did not check.
-- **Cannot connect with `mongosh`**: verify the connection string hostnames and that the client host can reach the members on 27017.
+- **Repeated `WRITE FAILED` lines.** More than one member is down. Check the **Deployment** page for a member not at goal state. Confirm all three members were healthy before the change.
+- **Change does not deploy.** Confirm you clicked **Confirm & Deploy** and that all Agents report in under **Deployment > Agents**.
+- **`slowms` still shows `100`.** Wait for goal state. Confirm the option was added to the replica set, not to one process only.
+- **`getParameter` returns `no option found to get`.** `slowOpThresholdMs` is not a server parameter. Read it with `db.getProfilingStatus().slowms`.

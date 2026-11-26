@@ -1,232 +1,107 @@
-# Provision a New MongoDB Replica Set with Automation
+# Provision a MongoDB 9 Replica Set with Automation
 
-This guide walks you through using Ops Manager automation to deploy a brand-new MongoDB replica set onto three empty nodes.
+Use Ops Manager automation to deploy a three-member MongoDB 9.0 Enterprise replica set (`new-rs0`) onto three empty nodes.
 
 ## Overview
 
-You will create a project in Ops Manager (Project A — New), install the MongoDB Agent on three empty nodes, and then use the Ops Manager web console to deploy a three-member MongoDB replica set onto those nodes.
+You will:
 
-With Ops Manager automation you do not install MongoDB by hand. You install only the MongoDB Agent on each node; Ops Manager then pushes the MongoDB Enterprise binaries and the replica set configuration to the nodes. This is the new-deployment workflow, distinct from attaching an already-running deployment.
+1. Prepare the three empty nodes.
+2. Create a project in Ops Manager.
+3. Install the MongoDB Agent on each node.
+4. Deploy the replica set from the console.
 
-This guide assumes you completed `00-install-ops-manager.md` and have a running Ops Manager on `opsmgr-1`. See the official docs for [Deploy a Replica Set](https://www.mongodb.com/docs/ops-manager/current/tutorial/deploy-replica-set/) and [MongoDB Agent Prerequisites](https://www.mongodb.com/docs/ops-manager/current/tutorial/install-mongodb-agent-prereq/) for reference.
+You install only the MongoDB Agent. Ops Manager pushes the MongoDB 9.0 Enterprise binaries and the replica set configuration to the nodes.
+
+This guide assumes Ops Manager 9.0 is already installed and running on `opsmgr-1`.
 
 ## Prerequisites
 
-- A running Ops Manager on `opsmgr-1` and a Global Owner account (from `00-install-ops-manager.md`).
-- Three empty nodes `new-1`, `new-2`, `new-3`, each:
-  - **OS**: RHEL 9.4 (64-bit).
-  - **Resources**: at least 2 CPU cores and 2 GB RAM (MongoDB Agent minimum). Provision more for a realistic replica set.
-  - **No MongoDB installed** — the nodes are empty. Ops Manager installs MongoDB for you.
-  - **Time synchronized.** On RHEL 9, enable time sync with `chronyd` so replica set
-    elections and oplog timestamps stay consistent:
-
-    ```bash
-    sudo dnf install -y chrony
-    ```
-
-    ```bash
-    sudo systemctl enable --now chronyd
-    ```
-
-    Confirm with `timedatectl` that the system clock is synchronized.
-- Network access:
-  - Each new node can reach `opsmgr-1` on 8080/8443.
-  - `opsmgr-1` can reach each new node, and the new nodes can reach **each other** on 27017.
-- Each node self-identifies by its FQDN. Confirm on each node:
+- Ops Manager 9.0 running on `opsmgr-1`, and a Global Owner account.
+- Three empty nodes `new-1`, `new-2`, `new-3`, each with:
+  - RHEL 10 (64-bit, x86_64). For other OSes, see [MongoDB Agent operating systems](https://www.mongodb.com/docs/ops-manager/current/core/requirements/#operating-systems-compatible-with-the-mongodb-agent).
+  - 4 GB RAM or more and 10 GB free disk plus space for data.
+  - No MongoDB installed.
+  - `root` or `sudo` access.
+- Network:
+  - Each node reaches `opsmgr-1` on `8080/TCP`.
+  - `opsmgr-1` reaches each node on `27017/TCP`.
+  - Nodes reach each other on `27017/TCP`, both ways.
+- Each node reports a unique FQDN that every other host can resolve (DNS or `/etc/hosts`):
 
   ```bash
   hostname -f
   ```
 
-  The result should be a unique FQDN such as `new-1.example.dev`, resolvable from the other hosts (via DNS or `/etc/hosts`).
+  Example: `new-1.example.dev`. Add all four hosts (`opsmgr-1` and `new-1` to `new-3`) to `/etc/hosts` on every host if you have no DNS.
 
-## Air-gapped nodes (no Internet on the DB hosts)
+For the full requirements, see [Deployment Prerequisites](https://www.mongodb.com/docs/ops-manager/current/tutorial/provisioning-prep/) and [MongoDB Agent Prerequisites](https://www.mongodb.com/docs/ops-manager/current/tutorial/install-mongodb-agent-prereq/).
 
-The steps below assume Ops Manager, the new nodes, and (if used) the Backup Daemon can
-reach the public Internet to download MongoDB binaries. That is **Remote Mode**, the
-default. If your database nodes have no Internet access, you must change where the agents
-get the MongoDB binaries from — otherwise the deploy in step 5 stalls, because Ops Manager
-tells each node to download the MongoDB binaries and the node cannot reach
-`downloads.mongodb.com`.
+## Air-gapped nodes
 
-Ops Manager offers three download modes (set this before you deploy):
+The steps below assume the nodes can download MongoDB binaries from the Internet (Remote Mode). If the nodes have no Internet, configure Hybrid Mode or Local Mode first. Follow the official docs:
 
-- **Remote Mode** (default) — Ops Manager, the nodes, and the Backup Daemon all pull
-  binaries over the Internet (or from an internal HTTP/HTTPS mirror you host). Use this
-  only if the nodes have outbound access.
-- **Hybrid Mode** — only the Ops Manager host has Internet. Ops Manager downloads the
-  binaries, and the Agents on the air-gapped nodes download them from Ops Manager. Use
-  this when `opsmgr-1` can reach the Internet but the DB nodes cannot.
-- **Local Mode** — no host has Internet at all. You manually load the MongoDB binary
-  archives onto the Ops Manager host, and the Agents and Backup Daemon download them from
-  Ops Manager. Use this for a fully air-gapped environment.
+- [Configure Deployment to Have Limited Internet Access](https://www.mongodb.com/docs/ops-manager/current/tutorial/configure-local-mode/)
+- [Update Version Manifest Manually](https://www.mongodb.com/docs/ops-manager/current/tutorial/update-version-manifest/)
 
-For a test environment where `opsmgr-1` has Internet but `new-1/2/3` do not, **Hybrid
-Mode** is the least work. For a fully disconnected environment, use **Local Mode**. Both
-are configured on the Ops Manager host, not on the nodes.
-
-See the official docs for [Configure Deployment to Have Limited Internet Access](https://www.mongodb.com/docs/ops-manager/current/tutorial/configure-local-mode/)
-and [Update Version Manifest Manually](https://www.mongodb.com/docs/ops-manager/current/tutorial/update-version-manifest/).
-
-### Option A — Hybrid Mode (only Ops Manager has Internet)
-
-1. On `opsmgr-1`, open the Ops Manager configuration properties file. For an rpm/deb
-   install it is at:
-
-   ```bash
-   sudo vi /opt/mongodb/mms/conf/conf-mms.properties
-   ```
-
-   (For a `.tar.gz` install it is `<install-directory>/conf/conf-mms.properties`.)
-2. Set the binary source to hybrid:
-
-   ```properties
-   automation.versions.source=hybrid
-   ```
-
-3. Restart Ops Manager so the change takes effect:
-
-   ```bash
-   sudo systemctl restart mongodb-mms
-   ```
-
-4. Because `opsmgr-1` still has Internet, the version manifest updates automatically — no
-   manual manifest step is needed. Continue with the normal Steps below; when you deploy
-   in step 5, the Agents on the nodes pull the binaries from Ops Manager instead of the
-   Internet.
-
-### Option B — Local Mode (fully air-gapped, no host has Internet)
-
-In Local Mode you supply everything by hand. Do this on `opsmgr-1` before deploying.
-
-1. **Choose a versions directory** and point Ops Manager at it. Edit
-   `/opt/mongodb/mms/conf/conf-mms.properties` on `opsmgr-1`:
-
-   ```properties
-   automation.versions.source=local
-   automation.versions.directory=/opt/mongodb/mms/mongodb-releases/
-   ```
-
-   The `automation.versions.directory` is where Ops Manager looks for the MongoDB binary
-   archives it will serve to the Agents. Create it if it does not exist:
-
-   ```bash
-   sudo mkdir -p /opt/mongodb/mms/mongodb-releases
-   ```
-
-2. **Download the MongoDB binary archives** you intend to deploy. From a machine that
-   *does* have Internet, download the MongoDB 8.0 **Enterprise** Linux archive(s) that
-   match your node platform (RHEL 9 / x86_64) from the MongoDB download site, then copy
-   the `.tgz` files into the versions directory on `opsmgr-1`:
-
-   ```bash
-   # on a connected machine, then scp to opsmgr-1:/opt/mongodb/mms/mongodb-releases/
-   curl -OL "https://downloads.mongodb.com/linux/mongodb-linux-x86_64-enterprise-rhel90-<version>.tgz"
-   ```
-
-   - `<version>` — the exact MongoDB 8.0 Enterprise build you want to deploy, e.g. `8.0.4`.
-   - Leave the archives as downloaded `.tgz` files in the directory; do not extract them.
-     Ops Manager handles extraction. (If you do extract any, make sure the resulting
-     `mongod` keeps its executable bit — an overly strict `chmod` on the directory can
-     break Backup Daemon's initial sync.)
-
-3. **Fix ownership** so the `mongodb-mms` service user can read the archives:
-
-   ```bash
-   sudo chown -R mongodb-mms:mongodb-mms /opt/mongodb/mms/mongodb-releases
-   ```
-
-4. **Update the version manifest manually.** In Local Mode Ops Manager cannot refresh the
-   list of installable versions on its own, so you give it the manifest by hand:
-   - From a computer that can reach both the Internet and your Ops Manager host, download
-     the current version manifest JSON that matches your Ops Manager version from the
-     MongoDB documentation/download site.
-   - In the Ops Manager console, click **Admin** (upper-right), then the **General** tab,
-     then **Version Manifest**.
-   - Paste the manifest contents into the text box and click **Submit MongoDB Version
-     Manifest**. On success the "last updated" timestamp changes to the current date/time.
-
-   Only versions that are both in the manifest **and** present as archives in the versions
-   directory can actually be deployed.
-
-5. **Restart Ops Manager** and let the pre-flight check run:
-
-   ```bash
-   sudo systemctl restart mongodb-mms
-   ```
-
-   On start in Local Mode, Ops Manager runs a pre-flight check that verifies the binary
-   archives for the needed MongoDB versions (at least one matching platform) are present
-   in the versions directory. If archives are missing it fails the check and refuses to
-   start. If that happens, either add the missing archives, or temporarily set
-   `automation.versions.source=remote`, start Ops Manager, narrow the supported versions,
-   then remove that line to return to Local Mode. See
-   [Resolve Pre-flight Check Failure](https://www.mongodb.com/docs/ops-manager/current/tutorial/resolve-pre-flight-check/).
-
-> **The Agent install still needs its own offline handling.** Local/Hybrid Mode only
-> changes where the *MongoDB server* binaries come from. The MongoDB **Agent** `.rpm`
-> (step 4) and the Enterprise OS dependencies normally come from the Internet too. On
-> air-gapped nodes, download the Agent `.rpm` and the required RHEL 9 dependency packages
-> on a connected machine, copy them to each node, and install them with
-> `sudo dnf install -y ./<package>.rpm` (which resolves from local files). The Agent
-> `.rpm` itself is also downloadable directly from your Ops Manager host — the URL in the
-> **Downloads & Settings** pop-up (step 3) points at `opsmgr-1`, which the nodes can
-> reach, so that part works even without Internet.
-
-With the download mode set, continue with the Steps below as written. The only practical
-difference during the deploy is that binaries are served from Ops Manager (or the versions
-directory) instead of the Internet, so the first deploy is limited by your LAN speed
-rather than your Internet link.
+Air-gapped nodes also need the Agent package and the Enterprise dependencies (step 2) installed from local copies.
 
 ## Steps
 
-Steps 1-3 are done in the Ops Manager web console. Step 4 is run on each new node. Steps 5-6 return to the console.
+Run steps 1 and 2 on each node (`new-1`, `new-2`, `new-3`). Step 3 and step 4 are in the console. Step 5 runs on each node. Step 6 is in the console.
 
-### 1. Create the project
+### 1. Enable time sync
+
+```bash
+sudo dnf install -y chrony
+```
+
+```bash
+sudo systemctl enable --now chronyd
+```
+
+```bash
+timedatectl
+```
+
+Expected: `System clock synchronized: yes`.
+
+### 2. Install the MongoDB Enterprise dependencies
+
+Ops Manager cannot install MongoDB Enterprise unless these packages are already on the node. The official [Deployment Prerequisites](https://www.mongodb.com/docs/ops-manager/current/tutorial/provisioning-prep/) page lists this command for RHEL 8 and 9. It also works on RHEL 10:
+
+```bash
+sudo dnf install -y cyrus-sasl cyrus-sasl-gssapi cyrus-sasl-plain krb5-libs libcurl lm_sensors-libs net-snmp net-snmp-agent-libs openldap openssl xz-libs
+```
+
+Expected: all packages install without errors. For other OSes, use the command on that page.
+
+### 3. Create the project
 
 1. In the Ops Manager console, open the **Organizations** menu and select your organization.
-2. Click **New Project** and give it a name for this deployment, for example `Project A - New`, then click **Next**.
+2. Click **New Project**. Name it `Project A - New`. Click **Next**.
+3. On **Select A Default Server Type**, keep the default. Click **Continue**.
+4. On **Add Members and Set Permissions**, skip. Click **Create Project**.
 
-   Keeping this deployment in its own project isolates it from the production system you attach in a later guide.
-3. On the **Select A Default Server Type** screen, choose the server type Ops Manager should assume for this project. For this test deployment, the default is fine — select it and click **Continue**. (This only sets a default and does not restrict what you can deploy.)
-4. On the **Add Members and Set Permissions** screen, optionally add other Ops Manager users to the project and assign their roles. For this test setup you can leave it empty and continue as the sole owner — you can add members later from **Project Settings**. Click through to finish creating the project.
+### 4. Open the Agent install instructions
 
-### 2. Generate an Agent API Key
-
-The MongoDB Agent needs one Agent API Key per project to talk to Ops Manager.
-
-1. With Project A selected, click **Deployment**.
-2. Go to **Agents**, then **Agent API Keys**.
-3. Click **Generate**, enter a description that identifies the key's purpose (for example `Project A automation agent`), and click **Generate** again.
-4. Copy the key immediately and store it securely. Ops Manager shows the full key only once. Treat it like a password.
-
-### 3. Open the Agent install instructions for your OS
-
-Ops Manager generates copy-paste install commands tailored to your project (they already
-include your Project ID, Agent API Key, and Ops Manager URL). Bring them up in the
-console:
-
-1. With Project A selected, click **Deployment** in the sidebar, then **Agents**.
+1. With the project selected, click **Deployment**, then **Agents**.
 2. Click **Downloads & Settings**.
-3. Under **Select Your Server's Operating System**, choose your platform — for these
-   nodes, **RHEL 9 / CentOS 9** (RPM, x86_64).
-4. A pop-up window opens with the **Install Agent Instructions** for that OS. Keep this
-   window open; you will run its commands on each node in the next step.
+3. Under **Select Your Server's Operating System**, choose the entry for RHEL 10 on x86_64.
+4. In **Agent API Keys**, click **Generate Key**. Enter a description such as `Project A agent`. Click **Generate**.
+5. Copy the key now. Ops Manager shows it only once.
 
-The instructions list the exact Agent version and download URL for your Ops Manager, so
-you do not have to guess them.
+The pop-up shows the install commands for your Ops Manager. They already contain your Project ID, Ops Manager URL, and API key. Keep it open.
 
-### 4. Run the Install Agent Instructions on each new node
+### 5. Install the Agent on each node
 
-Run the commands from the **Install Agent Instructions** pop-up on `new-1`, `new-2`, and
-`new-3`. Log in to each node as `root` or a user with `sudo`, then follow the pop-up in
-order. For the RHEL 9 RPM path the instructions walk you through:
+On `new-1`, `new-2`, and `new-3`, log in as the user that will run the Agent (for example `ec2-user`) and run the commands from the pop-up in order. Copy them exactly. Do not retype URLs or keys.
 
-- Downloading and installing the MongoDB Agent `.rpm`.
-- Writing your Project ID and Agent API Key into
-  `/etc/mongodb-mms/automation-agent.config` (the commands come pre-filled with your
-  values).
-- Creating the data directory the Agent owns and starting the Agent, for example:
+The commands:
+
+- Download and extract the MongoDB Agent archive.
+- Write the Project ID, API key, and Ops Manager URL into `local.config` in the Agent directory.
+- Create the data directories and give the current user ownership. For example:
 
   ```bash
   sudo mkdir -p /data
@@ -235,191 +110,105 @@ order. For the RHEL 9 RPM path the instructions walk you through:
   ```bash
   sudo chown `whoami` /data
   ```
-- Installing required 3rd-party dependencies as listed in the [documentation](https://www.mongodb.com/docs/ops-manager/current/tutorial/provisioning-prep/?os-enterprise-deps=rhel&rhel-enterprise-version=rhel-8). 
 
-Copy each command from the pop-up exactly as shown rather than retyping the URLs or keys.
-Repeat on all three new nodes. Within a minute or two, each node appears on the Ops
-Manager **Deployment** page under Project A.
+- Start the Agent with `nohup`, so it keeps running after you close the SSH session.
 
-> **Closing the SSH session is safe.** The pop-up starts the Agent with `nohup ... &`,
-> which detaches it from your shell and keeps it running after you log out. So after the
-> Agent starts you can press Enter to get your prompt back (you do not need to `Ctrl+C`,
-> and `Ctrl+C` will not stop the backgrounded Agent anyway), then close the SSH session
-> and move on to the next node. Before you leave a node, confirm the Agent is running:
->
-> ```bash
-> pgrep -af mongodb-mms-automation-agent
-> ```
->
-> You should see the Agent process with a PID. The node also appearing on the
-> **Deployment** page confirms it reported in successfully.
->
-> Note: the `nohup` command from the pop-up is a run-once foreground start, so the Agent
-> will not come back automatically after a reboot. That is fine for this test walkthrough.
-> For a longer-lived setup you would run the Agent as a systemd service
-> (`sudo systemctl enable --now mongodb-mms-automation-agent`) so it starts on boot.
+The Agent runs as the current user, and so does every `mongod` it deploys. A non-root login user such as `ec2-user` is fine for this lab. Use the same user on all three nodes.
 
-### 5. Deploy the replica set from the console
+Verify the Agent is running on each node:
 
-Back in the Ops Manager console, with Project A selected:
+```bash
+pgrep -af mongodb-mms-automation-agent
+```
 
-1. Click **Deployment** in the sidebar.
-2. Click the **Add** arrow in the top-right and select **New Replica Set**.
+Expected: one process with a PID. Within 1 to 2 minutes, all three nodes appear under **Deployment > Agents > All Agents**, each with a green **Last Conf Call**.
+
+![Three agents listed under Deployment > Agents > All Agents](img/agent-installed.png)
+
+The Agent started with `nohup` does not restart after a reboot. After a reboot, run the start command from the pop-up again.
+
+### 6. Deploy the replica set
+
+1. Click **Deployment**.
+2. Click the **Add** arrow at the top right. Select **New Replica Set**.
 3. In **Replica Set Configuration**, set:
-   - **Replica Set Id** — a unique name, e.g. `new-rs0`. You cannot change this later, and names must be unique within the project.
-   - **Version** — a MongoDB 8.0 Enterprise build.
-   - **Data Directory** — e.g. `/data` (the directory the Agent owns from step 4).
-   - **Log File** — e.g. `/data/mongodb.log`.
-4. Under **Member Configuration**, you configure three members. Each member has a
-   **Hostname** dropdown that lists the hosts running the Agent under this project. Set
-   each of the three members to a **different** node — member 1 to `new-1`, member 2 to
-   `new-2`, member 3 to `new-3` — so every replica set member lands on its own host. If
-   two members point at the same hostname you would be stacking members on one node,
-   which is not what you want. Leave **Port** at `27017` since each node runs a single
-   mongod, and keep all three as **Default** (data-bearing, votable) members.
-5. Review the replication and write-concern defaults. The defaults are fine for a test replica set.
-6. Save the configuration. Ops Manager stages your changes but does **not** deploy them
-   until you explicitly review and confirm:
-   - Click **Review & Deploy** at the top of the page. Ops Manager shows a summary of the
-     pending changes (the new replica set and its members).
-   - In the pop-up, click **Confirm & Deploy** to start the deployment. (If you instead
-     see options to cancel or keep editing, the deployment has not started yet.)
+   - **Replica Set Id**: `new-rs0`. You cannot change it later.
+   - **Version**: the latest MongoDB 9.0 Enterprise build.
+   - **Data Directory**: `/data`.
+   - **Log File**: `/data/mongodb.log`.
+4. In **Member Configuration**, set three members. Select a different **Hostname** for each: `new-1`, `new-2`, `new-3`. Keep **Port** `27017` and **Member** `Default`.
+5. Keep the replication and write concern defaults.
 
-   Until you click **Confirm & Deploy**, nothing happens on the nodes — the plan just
-   sits there staged, which can look like the deploy is stuck. Watch progress on the
-   **Deployment** view once you confirm.
+   > [!WARNING]
+   > If you plan to use encryption at rest, enable it now. MongoDB cannot encrypt existing data. Enabling it later means pausing backup and re-syncing every member one at a time, which takes hours on large data sets.
+   >
+   > To enable it now:
+   >
+   > 1. On each node, create a key file before you deploy:
+   >
+   >    ```bash
+   >    sudo install -d -m 700 -o `whoami` /etc/mongodb-enc
+   >    ```
+   >
+   >    ```bash
+   >    openssl rand -base64 32 > /etc/mongodb-enc/keyfile && chmod 600 /etc/mongodb-enc/keyfile
+   >    ```
+   >
+   > 2. In **Advanced Configuration Options**, click **Add Option** and add `enableEncryption` set to `true`. Add `encryptionKeyFile` set to `/etc/mongodb-enc/keyfile`.
+   >
+   > Keep a copy of each key file outside the node. Ops Manager native backup cannot snapshot a deployment that uses a local key file. Use KMIP for encrypted deployments that need native backup. See [Configure Encryption](https://www.mongodb.com/docs/manual/tutorial/configure-encryption/).
 
-   The first deploy takes a few minutes — Ops Manager downloads the MongoDB binaries to
-   each node, starts `mongod`, and initiates the replica set. Expect roughly 3-10 minutes
-   depending on network speed and node resources (the initial binary download is usually
-   the slowest part).
+6. Click **Create Replica Set**.
+7. Click **Review & Deploy** on top of the page, then **Confirm & Deploy**.
 
-   > **Green status also depends on Monitoring.** Automation only deploys and runs the
-   > `mongod` processes. The green status dots (and Ping, metrics, and "Data Available")
-   > on the Deployment/Processes view come from the Agent's **Monitoring** function, which
-   > is a separate thing that may not be on yet. If your replica set is actually running
-   > (you can confirm with `rs.status()` — see Verification) but the processes stay grey
-   > with empty Ping and a "No Monitoring detected" banner, the deploy succeeded and you
-   > just need to enable Monitoring. Enabling Monitoring on each node is the first step of
-   > the monitoring guide (`20-monitoring-new-and-alerting.md`); follow it and the dots
-   > turn green once metrics start flowing.
-
-### 6. (Optional) Seed data from another database with mongodump/mongorestore
-
-The new replica set starts empty. If you want realistic data in it — for example so the
-Performance Advisor has something to analyze later, or to test backups against real
-content — copy a database from another MongoDB deployment using `mongodump` (to export)
-and `mongorestore` (to import). These tools ship with the MongoDB Database Tools.
-
-1. Dump a database from the source deployment. This writes BSON files to a `dump/`
-   directory:
-
-   ```bash
-   mongodump --uri="mongodb://<source-host>:27017/<source-db>" --out=dump
-   ```
-
-   - `<source-host>` — the source MongoDB host (add credentials/`?authSource=` if it uses auth).
-   - `<source-db>` — the database to copy. Omit `/<source-db>` to dump all databases.
-
-2. Restore the dump into `new-rs0`. Point the URI at the replica set so the write goes to
-   the primary:
-
-   ```bash
-   mongorestore --uri="mongodb://new-1.example.dev:27017,new-2.example.dev:27017,new-3.example.dev:27017/?replicaSet=new-rs0" dump
-   ```
-
-   - Add `--drop` if you want `mongorestore` to drop each collection before restoring it,
-     so repeated runs stay clean.
-   - Restore a single database with `--nsInclude="<db>.*"`, or remap names with
-     `--nsFrom`/`--nsTo`.
-
-3. Confirm the data landed:
-
-   ```bash
-   mongosh "mongodb://new-1.example.dev:27017/?replicaSet=new-rs0" --eval "show dbs"
-   ```
-
-Only copy data you are allowed to place in this test environment. If the source is a
-real system, treat its data accordingly.
+Nothing runs on the nodes until you click **Confirm & Deploy**. The first deployment takes 3 to 10 minutes while Ops Manager downloads the binaries.
 
 ## Verification
 
-- Go to **Deployment > Processes**. This tab lists each `mongod` process in `new-rs0`
-  with a status indicator next to it. Once the deploy finishes **and Monitoring is
-  enabled**, every process turns **green** (goal state reached / running) and shows Ping
-  and metrics.
-- The same Processes list labels one member **PRIMARY** and the other two **SECONDARY**.
-  You do not need to click into anything to see this — the color and role show in the
-  list itself. Clicking the replica set name (`new-rs0`) or an individual process name
-  just drills into that item's details.
-- **If the processes stay grey with empty Ping and "No Data Available"**, the deployment
-  is not broken — the Agent's Monitoring function is just not enabled yet. Confirm the
-  replica set is genuinely healthy with the `rs.status()` check below, then enable
-  Monitoring by following the first step of `20-monitoring-new-and-alerting.md`. The dots
-  go green once monitoring data starts arriving.
-- Optionally, confirm the replica set status with `mongosh`. Ops Manager does not add
-  `mongosh` to your `PATH`, so on a node you either install it or use the copy Ops
-  Manager already bundled under the automation directory. Find the bundled one with:
+1. Open **Deployment > Processes**. Expected: three `mongod` processes under `new-rs0`, each showing the MongoDB 9.0 version. 
 
-  ```bash
-  find /var/lib/mongodb-mms-automation -name mongosh -type f 2>/dev/null
-  ```
+![new-rs0 deployed with three mongod processes](img/deployment-new.png)
 
-  Then run `rs.status()` against the local `mongod` (adjust the path to the version you
-  found):
+> [!NOTE]
+> The status circles stay grey and **Ping** stays empty at this point. That is expected. Green status, Ping, and metrics come from the Agent's Monitoring function, which you have not activated yet. Roles (**PRIMARY**, **SECONDARY**) and green status appear once Monitoring is active. The deployment itself is complete.
 
-  ```bash
-  /var/lib/mongodb-mms-automation/mongosh-linux-x86_64-<version>/bin/mongosh --host localhost:27017 --eval "rs.status().members.map(m => ({name: m.name, state: m.stateStr, health: m.health}))"
-  ```
+2. Install `mongosh` on all three nodes (`new-1`, `new-2`, `new-3`). The primary can move to any node, and later guides run `mongosh` on whichever node is primary. On each node, create the repository file:
 
-  You should see three members with `health: 1`, one in state `PRIMARY` and two in
-  `SECONDARY`. That confirms a healthy replica set regardless of what the console shows.
+   ```bash
+   sudo tee /etc/yum.repos.d/mongodb-enterprise-9.0.repo >/dev/null <<'EOF'
+   [mongodb-enterprise-9.0]
+   name=MongoDB Enterprise Repository
+   baseurl=https://repo.mongodb.com/yum/redhat/$releasever/mongodb-enterprise/9.0/$basearch/
+   gpgcheck=1
+   enabled=1
+   gpgkey=https://pgp.mongodb.com/server-9.asc
+   EOF
+   ```
 
-  If you prefer a real `mongosh` on the node, install the package instead:
+   Then install `mongosh`:
 
-  ```bash
-  sudo tee /etc/yum.repos.d/mongodb-org-8.0.repo >/dev/null <<'EOF'
-  [mongodb-org-8.0]
-  name=MongoDB Repository
-  baseurl=https://repo.mongodb.org/yum/redhat/9/mongodb-org/8.0/x86_64/
-  gpgcheck=1
-  enabled=1
-  gpgkey=https://pgp.mongodb.com/server-8.0.asc
-  EOF
-  ```
+   ```bash
+   sudo dnf install -y mongodb-mongosh
+   ```
 
-  ```bash
-  sudo dnf install -y mongodb-mongosh
-  ```
+3. On any node, check the members:
+
+   ```bash
+   mongosh --host localhost:27017 --eval "rs.status().members.map(m => ({name: m.name, state: m.stateStr, health: m.health}))"
+   ```
+
+   Expected: three members with `health: 1`, one `PRIMARY`, two `SECONDARY`.
 
 ## Troubleshooting
 
-- **Node does not appear on the Deployment page**: confirm the Agent is running (`sudo systemctl status mongodb-mms-automation-agent`) and that `mmsBaseUrl`, `mmsGroupId`, and `mmsApiKey` in `automation-agent.config` are correct. Check the node can reach `opsmgr-1` on 8080.
-- **Deployment stalls before goal state**: confirm the new nodes can reach each other on 27017 (replica set members must connect directly), and that FQDNs resolve consistently across all hosts.
-- **Hostname not listed when adding a member**: the Hostname menu lists only hosts running the Agent under this project. Verify the Agent installed and reported in on that node.
-- **Permission errors starting mongod**: ensure the Agent's user owns the data and log directories with read/write access.
-- **`mongosh: command not found` on a node**: Ops Manager installs the managed `mongod`
-  binaries but does not put `mongosh` on your `PATH`. Use the bundled copy under
-  `/var/lib/mongodb-mms-automation/mongosh-*/bin/mongosh`, or install the
-  `mongodb-mongosh` package (see the Verification section above).
-- **`getaddrinfo ENOTFOUND ...internal` when connecting with `?replicaSet=`**: this is
-  expected, not a broken cluster. When you connect in replica set mode, `mongosh` uses
-  the address you supply only to seed the connection, then reconnects using the member
-  names from `rs.conf()`. Those names are whatever each node reports as its FQDN — in a
-  cloud VPC that is often a private, internally-resolvable hostname (e.g.
-  `ip-10-0-21-147.<region>.compute.internal`). A client outside the VPC (like your
-  laptop) cannot resolve those names, so the connection fails even though the replica set
-  is healthy. To connect from outside the VPC either:
-  - run `mongosh` from inside the VPC (for example on one of the nodes), where the member
-    names resolve, or
-  - connect directly to a single node without replica set discovery, so it is not
-    redirected to the internal names:
+- **Node missing from the Deployment page.** Check the Agent is running. Check `mmsBaseUrl`, `mmsGroupId`, and `mmsApiKey` in `local.config` in the Agent directory. Read the Agent logs in `/var/log/mongodb-mms-automation/`. Check the node reaches `opsmgr-1` on 8080.
+- **Hostname not listed when adding a member.** The menu lists only hosts whose Agent reported in to this project.
+- **Deployment stalls before goal state.** Check the nodes reach each other on 27017 and that FQDNs resolve on every host. Check the Enterprise dependencies from step 2 are installed on every node.
+- **Permission error starting `mongod`.** The user that runs the Agent must own the data and log directories.
+- **`getaddrinfo ENOTFOUND` when connecting with `?replicaSet=`.** The client cannot resolve the member hostnames from `rs.conf()`. Connect from a host that resolves them, or connect to one node directly:
 
-    ```bash
-    mongosh "mongodb://<node-public-ip>:27017/?directConnection=true"
-    ```
+  ```bash
+  mongosh "mongodb://<node-host>:27017/?directConnection=true"
+  ```
 
-  If you need replica-set-mode connections to work from outside the VPC long term, the
-  real fix is to configure the members with resolvable hostnames (public DNS names or
-  entries every client can resolve) rather than private internal ones — a networking
-  design choice beyond this test walkthrough.
+  - `<node-host>`: hostname or IP of a node.

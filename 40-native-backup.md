@@ -1,70 +1,42 @@
-# Native Ops Manager Backup and Restore (No Third-Party Integration)
+# Native Backup and Restore
 
-This guide walks you through backing up and restoring a replica set using Ops Manager's own native backup, storing snapshots on a local file system with no third-party platform involved.
+Back up the `new-rs0` replica set with Ops Manager's own backup, then restore a snapshot over it.
 
 ## Overview
 
-Unlike the third-party integration in `45-backup-restore-third-party.md`, here **Ops Manager itself** takes, stores, and restores the snapshots. You point Ops Manager at storage it manages, enable backup on a deployment, then restore a snapshot back with Ops Manager driving the whole process.
+You will:
 
-This guide targets the `new-rs0` replica set in Project A (from `10-provision-new.md`) — a test/lab deployment, so it is safe to exercise native backup and restore against it.
+1. Prepare storage on `opsmgr-1`: a head directory for backup-related working data, a file system snapshot store to store database snapshots, and an oplog store to enable point-in-time recovery.
+2. Enable the Backup Daemon and register the stores.
+3. Activate the Backup function and start backup for `new-rs0`.
+4. Write a test document, take an on-demand snapshot, delete the document, restore the snapshot, and confirm the document is back.
 
-### How native backup stores data
+Ops Manager takes, stores, and restores the snapshots. No external platform is involved.
 
-Native backup uses two kinds of storage, and you choose the type of each.
+Native backup uses two stores:
 
-**Snapshot store** — holds the full point-in-time snapshots of your data. Options:
+- **Snapshot store**: full snapshots. This guide uses a **file system store** on `opsmgr-1`. The other options are a blockstore (a dedicated MongoDB deployment) and S3-compatible storage.
+- **Oplog store**: oplog slices for point-in-time restore. Ops Manager requires at least one oplog store. This guide uses a dedicated `mongod` on `opsmgr-1` for the oplog store.
 
-- **File system store** — snapshots stored as files on a local or network-attached
-  file system path. Simplest to set up; no extra database or object storage needed.
-- **Blockstore** — snapshots stored in a dedicated MongoDB database, compressed and
-  de-duplicated at the block level. Efficient for large data, but needs a dedicated
-  MongoDB deployment to host it.
-- **S3-compatible store** — snapshots stored as objects in an S3 or S3-compatible
-  bucket. Good when you already have object storage; needs the bucket and credentials.
-
-**Oplog store** — holds the ongoing stream of oplog entries so Ops Manager can offer
-point-in-time restores (not just whole snapshots). Options:
-
-- **Local oplog store** — oplog slices stored in a MongoDB database you run.
-- **S3-compatible oplog store** — oplog slices stored in an S3-compatible bucket.
-
-Every Ops Manager deployment needs at least one oplog store, regardless of the snapshot
-store type.
-
-**This guide uses the simplest combination**: a **file system snapshot store** (a local
-path on `opsmgr-1`) and a **local oplog store** (a MongoDB instance you point Ops
-Manager at). No object storage or dedicated blockstore cluster required.
-
-> **One backup solution per cluster.** A cluster cannot use both native backup and a
-> third-party platform at the same time. Use native backup here on `new-rs0`, which is
-> not backed up by the third-party integration.
-
-This guide assumes you completed `10-provision-new.md` (the `new-rs0` replica set is running and managed under Project A). You enable the Backup Daemon as part of these steps. See the official docs for [Manage File System Snapshot Storage](https://www.mongodb.com/docs/ops-manager/current/tutorial/manage-filestore-storage/) and [Restore a Replica Set from a Snapshot](https://www.mongodb.com/docs/ops-manager/current/tutorial/restore-replica-set/) for reference.
+> [!WARNING]
+> A cluster can use only one backup solution. If `new-rs0` is managed by a third-party backup platform (for example Cohesity), stop that first. Native backup and third-party backup cannot run on the same cluster.
 
 ## Prerequisites
 
-- Ops Manager running on `opsmgr-1` with the Backup Daemon binary present (it ships with Ops Manager; you enable it in step 2).
-- A **Global Owner** account, needed to reach the Admin area.
-- The `new-rs0` replica set running and managed by Ops Manager (Automation) under Project A (from `10-provision-new.md`).
-- On `opsmgr-1`, enough free disk for the head directory and the snapshots, and paths you will create and own as `mongodb-mms:mongodb-mms` (this guide uses `/data/backup/head` and `/data/backup/fs-store`).
-- The `mongod` binary available on `opsmgr-1` so you can run a small dedicated `mongod` for the oplog store (created in step 4). Do not reuse the Ops Manager Application Database for this.
+- Ops Manager 9.0 running on `opsmgr-1`, with its Application Database on `localhost:27017`.
+- MongoDB 9.0 Enterprise installed on `opsmgr-1` (the `mongod` binary, from the Ops Manager install).
+- A **Global Owner** account. The **Admin** area requires it.
+- The `new-rs0` replica set (MongoDB 9.0 Enterprise) deployed by Automation, with Monitoring active on its hosts.
+- `mongosh` on every `new-rs0` node.
+- At least 20 GB free on `/data` on `opsmgr-1`.
+
+For reference, see [Enable Backup](https://www.mongodb.com/docs/ops-manager/current/tutorial/enable-backup/), [Take On-Demand Snapshots](https://www.mongodb.com/docs/ops-manager/current/tutorial/take-on-demand-snapshots/), [Backup overview](https://www.mongodb.com/docs/ops-manager/current/core/backup-overview/), [Manage File System Snapshot Storage](https://www.mongodb.com/docs/ops-manager/current/tutorial/manage-filestore-storage/), [Manage Oplog Storage](https://www.mongodb.com/docs/ops-manager/current/tutorial/manage-oplog-storage/), and [Restore a Replica Set from a Snapshot](https://www.mongodb.com/docs/ops-manager/current/tutorial/restore-replica-set/).
 
 ## Steps
 
 ### 1. Create the backup directories on `opsmgr-1`
 
-You need two directories on `opsmgr-1`, both created up front:
-
-- The **head directory** — a working directory where the Backup Daemon assembles and
-  serves the head database (its working copy of the backed-up data) and queryable
-  restores.
-- The **file system store directory** — where the snapshots themselves are stored (used in
-  step 3).
-
-Both must exist and be owned by the user Ops Manager runs as before you point the console
-at them, or you get `Unable to collect stats from the configured directory`. Package
-installs on Linux run Ops Manager and the Backup Daemon as the **`mongodb-mms`** user and
-group. SSH to `opsmgr-1` and create both:
+Ops Manager and the Backup Daemon run as `mongodb-mms`. Create the head directory and the snapshot store directory, owned by that user:
 
 ```bash
 sudo mkdir -p /data/backup/head /data/backup/fs-store
@@ -74,239 +46,225 @@ sudo mkdir -p /data/backup/head /data/backup/fs-store
 sudo chown -R mongodb-mms:mongodb-mms /data/backup/head /data/backup/fs-store
 ```
 
-```bash
-sudo chmod 755 /data/backup/head /data/backup/fs-store
-```
+### 2. Start a dedicated `mongod` for the oplog store
 
-This is on **`opsmgr-1`**, and the owner is **`mongodb-mms`** — not `mongod`. (The `/data`
-directory on the MongoDB nodes is owned by `mongod`; do not confuse the two.) If you
-installed Ops Manager under a different user, chown to that user instead — check with
-`ps -o user= -p $(pgrep -f 'mms' | head -1)`.
+Do not use the Application Database on port `27017` for the oplog store. Run a second `mongod` on port `27018` as its own systemd service.
 
-### 2. Enable the Backup Daemon and set the head directory
+1. Create the data directory:
 
-On a fresh Ops Manager, the first time you open backup administration you land on the
-**Backup Initial Configuration** wizard, which walks you through the head directory, the
-daemon, and the snapshot store in order.
+   ```bash
+   sudo mkdir -p /data/oplog-store
+   ```
 
-1. Open the **Admin** area. The **Admin** link is in the **top-right corner** of the Ops
-   Manager Application (not in the left project sidebar). It only appears if your account
-   has the **Global Owner** role — if you do not see it, log in as a Global Owner or have
-   one grant you the role. Click the **Backup** tab.
-2. On the **Backup Initial Configuration** page, find the **HEAD directory** field. Enter
-   the **plain path** you created:
+   ```bash
+   sudo chown -R mongod:mongod /data/oplog-store
+   ```
+
+2. Create `/etc/mongod-oplog.conf`:
+
+   ```yaml
+   systemLog:
+     destination: file
+     path: "/data/oplog-store/mongod.log"
+     logAppend: true
+   storage:
+     dbPath: "/data/oplog-store"
+     wiredTiger:
+       engineConfig:
+         cacheSizeGB: 1
+   processManagement:
+     timeZoneInfo: /usr/share/zoneinfo
+   net:
+     bindIp: 127.0.0.1
+     port: 27018
+   ```
+
+3. Create `/etc/systemd/system/mongod-oplog.service`. The limits match the packaged `mongod` unit:
+
+   ```ini
+   [Unit]
+   Description=MongoDB oplog store for Ops Manager backup
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=mongod
+   Group=mongod
+   Environment="MONGODB_CONFIG_OVERRIDE_NOFORK=1"
+   ExecStart=/usr/bin/mongod -f /etc/mongod-oplog.conf
+   LimitFSIZE=infinity
+   LimitCPU=infinity
+   LimitAS=infinity
+   LimitNOFILE=64000
+   LimitNPROC=64000
+   LimitMEMLOCK=infinity
+   TasksMax=infinity
+   TasksAccounting=false
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+4. Start it:
+
+   ```bash
+   sudo systemctl daemon-reload
+   ```
+
+   ```bash
+   sudo systemctl enable --now mongod-oplog
+   ```
+
+5. Verify:
+
+   ```bash
+   mongosh --quiet "mongodb://localhost:27018/?directConnection=true" --eval "db.runCommand({ ping: 1 })"
+   ```
+
+   Expected: `{ ok: 1 }`.
+
+### 3. Enable the Backup Daemon
+
+1. Go back to Ops Manager in your browser. Click **Admin** at the top right, then the **Backup** tab.
+2. On **Backup Initial Configuration**, in **HEAD directory**, enter:
 
    ```text
    /data/backup/head
    ```
 
-   Enter the path only — no `<hostname>:` prefix and no trailing slash (Ops Manager adds
-   the slash for you). Click **Update**. The page re-checks the directory; the
-   "Unable to collect stats" message clears once the daemon can read it.
-3. Click **Enable Daemon** to turn on the Backup Daemon with that head directory.
+   Enter the path only. No hostname prefix, no trailing slash.
+3. Click **Update**.
+4. Click **Enable Daemon**.
 
-Changes here can take up to 5 minutes to take effect.
+Changes can take up to 5 minutes to apply.
 
-### 3. Configure a file system snapshot store
+### 4. Create the file system snapshot store
 
-After enabling the daemon, the wizard offers three snapshot store types: **Configure a
-File System Store**, **Configure a Blockstore**, and **Configure an S3 Blockstore**.
-Choose **Configure a File System Store** — this guide stores snapshots on a local file
-system, with no blockstore cluster or S3 bucket.
+1. In the wizard, click **Configure a File System Store**.
+2. Click **Advanced setup** and set:
+   - **File System Store Name**: `fs-store`
+   - **Path**: `/data/backup/fs-store`
+   - **MMapV1 Compression Setting**: **None**
+   - **WiredTiger Compression Setting**: **None**
+   - **New Assignment Enabled**: selected
+3. Save.
 
-At minimum you only need the **Path** to the store directory you created in step 1:
+Ops Manager does not compress file system snapshots for FCV 6.0 or later, so the compression settings do not affect `new-rs0`. Setting both to **None** keeps queryable backup possible.
 
-```text
-/data/backup/fs-store
+### 5. Create the oplog store
+
+1. In **Admin > Backup**, open **Oplog Storage**.
+2. Click **Add New Oplog Store** and set:
+   - **Name**: `oplog-store`
+   - **Datastore Type**: **Standalone**
+   - **MongoDB Hostname**: `localhost`
+   - **MongoDB Port**: `27018`
+   - **Username**, **Password**: empty
+   - **Assignment Enabled**: selected
+3. Save.
+
+### 6. Activate the Backup function
+
+Activate Backup on all three hosts. One host runs the Backup function, and the others stay on standby. If the active host goes down, a standby host takes over and backups continue. The Backup function follows the primary across elections, so it does not matter which host is active.
+
+1. Click **Back to project**. In the project, click **Deployment**, then **Servers**.
+2. On each of the three `new-rs0` hosts, open the actions menu and click **Activate Backup**.
+3. Click **Review & Deploy**, then **Confirm & Deploy**.
+
+Expected after 1 to 2 minutes: one host shows **Backup - active**, and the other two show **Backup - standby**.
+
+### 7. Start backup for `new-rs0`
+
+1. In the project, click **Continuous Backup**.
+2. On the `new-rs0` row, click **Start** in the **Status** column.
+
+Expected: Ops Manager runs an initial sync, then **Status** shows **Active**. **Active** means backup is running. It does not mean a snapshot exists yet.
+
+#### Reference only: edit the snapshot schedule
+
+You do not need this step for this guide. It shows where to change how often Ops Manager takes snapshots and how long it keeps them.
+
+1. Click **Continuous Backup**.
+2. On the `new-rs0` row, open the ellipsis menu and click **Edit Snapshot Schedule**.
+3. Review the settings:
+
+   | Setting | What it controls |
+   |---------|------------------|
+   | **Take snapshots every ... hours and save for ... days** | How often Ops Manager takes a base snapshot, and how many days it keeps base snapshots. |
+   | **Store daily snapshots for** | Days to keep daily snapshots. |
+   | **Store weekly snapshots for** | Weeks to keep weekly snapshots. |
+   | **Store monthly snapshots for** | Months to keep monthly snapshots. Ops Manager takes them every 28 days. |
+   | **Day of Week for Full Snapshot** | Day Ops Manager attempts a full snapshot. Default: Sunday. |
+   | **Allow point-in-time restores going back** | Days of oplog Ops Manager keeps for point-in-time restore. |
+   | **Reference Time of Day (UTC)** | Time of day the snapshot schedule starts from. |
+
+4. Click **Cancel** to leave the schedule unchanged.
+
+See [Edit Backup Settings](https://www.mongodb.com/docs/ops-manager/current/tutorial/edit-backup/).
+
+### 8. Write a test document
+
+On the primary node:
+
+```bash
+mongosh --quiet "mongodb://localhost:27017/?replicaSet=new-rs0" --eval 'db.getSiblingDB("backup_test").marker.insertOne({ note: "before snapshot", t: new Date() })'
 ```
 
-If the form only shows a Path field, enter that and Save — Ops Manager fills in a name and
-defaults. If you (or the wizard) switch to the **Advanced** view, you cannot switch back to
-the simple form, and you must then fill in these fields:
+### 9. Take a snapshot outside the schedule
 
-- **File System Store Name** — any label, e.g. `fs-store`.
-- **Path** — `/data/backup/fs-store` (from step 1).
-- **MMapV1 Compression Setting** — defaults to **Gzip**. Set it to **None**.
-- **WiredTiger Compression Setting** — defaults to **None**. Leave it **None**.
-- **New Assignment Enabled** — leave selected so backup jobs can be assigned to this store.
+1. Wait 5 to 10 minutes until **Last Snapshot** on the `new-rs0` row shows a timestamp. This is the first snapshot, which Ops Manager takes automatically after you start backup.
+2. On the `new-rs0` row, open the ellipsis menu and click **Take Snapshot Now**.
+3. Keep the default retention. Click **Take Snapshot**.
+4. Wait until **Last Snapshot** shows a new timestamp. This would take around 3 minutes.
 
-Save.
+Expected: a second snapshot, taken after step 8. It contains the test document.
 
-**About the two compression settings and queryable backups.** For queryable backups, Ops
-Manager requires uncompressed snapshots, and the two settings cover the two storage
-engines separately — so the documented rule is to set **both** to **None**. In practice
-only one applies to you: `new-rs0` runs **WiredTiger** (MMAPv1 was removed from MongoDB
-years ago), so the **WiredTiger** setting is the one that governs your snapshots, and it is
-already **None** by default. The **MMapV1** setting defaults to **Gzip** but is irrelevant
-to your WiredTiger data; set it to **None** anyway to match the rule and avoid confusion.
-Also note that for MongoDB FCV 6.0+ (your 8.0 set qualifies) Ops Manager does not compress
-file system snapshots at all, so queryable backup works regardless.
+### 10. Delete the test document
 
-### 4. Create the oplog store
+```bash
+mongosh --quiet "mongodb://localhost:27017/?replicaSet=new-rs0" --eval 'db.getSiblingDB("backup_test").dropDatabase()'
+```
 
-The oplog store is a MongoDB database where Ops Manager keeps the oplog slices that make
-point-in-time restores possible. **It is required** — Ops Manager needs at least one oplog
-store before it will let you enable backup for any deployment (it is not just a
-point-in-time add-on you can skip).
+### 11. Restore the snapshot
 
-You need a dedicated `mongod` for it. **Do not reuse the Ops Manager Application Database**
-`mongod` (the one on `opsmgr-1:27017`): the docs advise against putting the oplog store in
-the Application Database, and that `mongod` binds to `127.0.0.1` only, so Ops Manager
-cannot reach it by hostname anyway. Instead run a small separate `mongod` on a different
-port.
+> [!CAUTION]
+> The restore deletes all data on `new-rs0` and replaces it with the snapshot.
 
-1. **On `opsmgr-1`, start a dedicated `mongod` for the oplog store.** Use a different port
-   (`27018`) and a data path separate from the snapshot store. Bind it to both `localhost`
-   and the host's own address so the Backup Daemon can connect:
+1. Click **Continuous Backup**, then the **Overview** tab.
+2. On the row `new-rs0`, click **Restore or Download** under Status.
+3. Click the latest snapshot you took in step 9. Click **Next**.
+4. Click **Choose Cluster to Restore to**. Select your project and `new-rs0`.
+5. Click **Restore**, then **Confirm & Deploy**.
 
-   ```bash
-   sudo mkdir -p /data/backup/oplog-store
-   ```
+Expected: `new-rs0` restarts and returns to goal state. Track progress on the **Restore History** tab.
 
-   ```bash
-   sudo chown -R mongodb-mms:mongodb-mms /data/backup/oplog-store
-   ```
-
-   ```bash
-   sudo -u mongodb-mms mongod --port 27018 --dbpath /data/backup/oplog-store --bind_ip localhost,<opsmgr-fqdn> --fork --logpath /data/backup/oplog-store/mongod.log
-   ```
-
-   Replace `<opsmgr-fqdn>` with the output of `hostname -f` on `opsmgr-1`. Confirm it is
-   up:
-
-   ```bash
-   mongosh "mongodb://localhost:27018/?directConnection=true" --eval "db.runCommand({ ping: 1 })"
-   ```
-
-   (This `mongod` is started by hand, so it will not survive a reboot — fine for this test.
-   For a longer-lived setup, run it as a systemd service.)
-
-2. In the console, click the **Admin** link, then the **Backup** tab, then the **Oplog
-   Storage** page.
-3. Add an oplog store and set:
-   - **Name** — a label, e.g. `oplog-store`.
-   - **Datastore Type** — **Standalone** (this is a single `mongod`).
-   - **MongoDB Hostname** — `localhost` (the Backup Daemon runs on the same host). You can
-     also use the `opsmgr-1` FQDN, since the `mongod` is bound to it.
-   - **MongoDB Port** — `27018`.
-   - **Username** / **Password** — leave blank; this `mongod` has no auth.
-   - **New Assignment Enabled** — leave selected so backup jobs can use this oplog store.
-4. Save.
-
-### 5. Activate the Backup function on one server
-
-Backup, like Monitoring, is an **agent function** that must be turned on before you can
-enable backup for a deployment. Do this first — otherwise the **Start Backup** button in
-the next step stays greyed out.
-
-Unlike Monitoring (which you activated on all three nodes for failover in
-`20-monitoring-new-and-alerting.md`), **you only need the Backup function on ONE server**
-in the project. A single active Backup agent handles backing up every deployment in the
-project.
-
-**Which host, and primary vs. secondary?** It does not matter. Activating the Backup
-*function* just chooses which host runs the Backup agent — a client process. It is
-independent of which replica set member the backup reads from: Ops Manager's Backup agent
-polls the replica set's **primary** and streams its oplog, and it follows the primary
-automatically across elections. So pick any `new-rs0` host; whether that host currently
-holds a primary or secondary is irrelevant.
-
-1. Select Project A, go to **Deployment > Servers**.
-2. On **one** of your `new-rs0` hosts, click the actions menu (**⋯** / gear) and click
-   **Activate Backup**. (Monitoring should already show active on it.)
-3. A banner appears. Click **Review & Deploy**, then **Confirm & Deploy**.
-4. Wait a minute or two for the deploy to finish. The host should then show
-   **Backup - active** on the Servers tab.
-
-> **Single point of failure.** With Backup active on only one host, if that host goes
-> down there is no other Backup agent to take over, so backups **pause** until it returns
-> (or until you activate Backup on another server); already-stored snapshots are not lost,
-> and Ops Manager may raise a "Backup requires resync" alert if it falls far behind. For a
-> lab this is fine. For high availability, activate the Backup function on 2+ hosts — like
-> Monitoring, Ops Manager keeps the extras on standby and hands the work off if the active
-> Backup agent's host fails. This is separate from replica set failover, which the backup
-> already tolerates by following the new primary.
-
-### 6. Enable backup for `new-rs0`
-
-With the Backup function active, return to your project and click **Continuous Backup** in
-the sidebar. Because Backup is already activated, there is **no "Begin Setup" wizard** —
-you land directly on the **Overview** table listing `new-rs0`, with columns for Status,
-Last Snapshot, Next Snapshot, and Last Oplog Slice.
-
-On the `new-rs0` row, click **START** in the **Status** column.
-
-Once started, Ops Manager performs an **initial sync** to seed the backup, then keeps it
-current from the oplog. The Status column updates and the snapshot columns begin to fill
-in.
-
-(If you had **not** activated the Backup function first, this page would instead show a
-**Begin Setup** button whose wizard just sends you to activate Backup on a server — which
-is exactly what step 5 already did, so you skip it entirely.)
-
-### 7. Take and confirm a snapshot
-
-A few minutes after you click START, the **Status** column changes to **active**. Note
-that **active means backup is running (tailing the oplog) — it does not by itself mean a
-snapshot exists yet.** You can only restore once at least one snapshot has been taken.
-
-1. Confirm a snapshot exists before moving on. On the `new-rs0` row, the **Last Snapshot**
-   column should show a timestamp (not empty). You can also open the row's ellipsis
-   (**⋯**) and click **View All Snapshots** — there should be at least one entry.
-2. The first snapshot is taken **on the schedule**, which defaults to **every 6 hours** —
-   so on a fresh backup you might wait hours for it. For a lab, do not wait: open the row
-   ellipsis → **Edit Snapshot Schedule** and lower "take snapshots every … hours" to the
-   smallest value allowed (for example 1 hour), then save so the first snapshot lands
-   sooner. (Once it fires, a small dataset snapshots quickly — expect only a few minutes,
-   e.g. ~4 minutes for ~500 MB.) Some Ops Manager builds also expose a **Take Snapshot
-   Now** option once the first scheduled snapshot exists, but do not count on it — if you
-   do not see it, just rely on the schedule.
-3. The row's ellipsis also has **Select Preferred Member to Backup** (which member the
-   agent reads from; leave it default so it follows the primary). Not required for this
-   test.
-
-### 8. Restore a snapshot (automated restore)
-
-Once at least one snapshot exists (from step 7), you can restore. Use the automated
-restore so Ops Manager does the work. Automation removes all existing data from the target
-cluster and replaces it with the snapshot.
-
-1. **Start the restore.** In Project A, go to **Continuous Backup**. The **Restore
-   History** tab is empty on a first run and has no restore button, so do not start from
-   there — instead start the restore from the `new-rs0` row's **ellipsis (⋯)**, or open
-   the ellipsis → **View All Snapshots** and restore a listed snapshot from that page.
-2. **Choose the restore point.** You may be offered up to three options — **Snapshot** (a
-   specific stored snapshot), **Point In Time**, and **Oplog Timestamp**. In a fresh lab
-   with little write activity, Point In Time / Oplog Timestamp may not be selectable yet
-   (they need enough continuous oplog history to define a restorable range). That is fine —
-   just restore the **Snapshot** you have.
-3. Click **Next**, then **Choose Cluster to Restore to**.
-4. Select **Project** (Project A) and **Cluster to Restore to** (`new-rs0`). The target
-   must be managed by Ops Manager.
-5. Click **Restore**. Ops Manager opens a confirmation window; click **Confirm & Deploy**
-   to apply it. Automation then wipes `new-rs0` and rebuilds it from the snapshot, the same
-   staged deploy model as other changes.
+**Point In Time** and **Oplog Timestamp** may be unavailable in a new lab with little oplog history. Use **Snapshot**.
 
 ## Verification
 
-- On the **Snapshot Storage** page, `fs-store` is listed and snapshot files appear under its path on `opsmgr-1`.
-- On Project A's backup page, `new-rs0` shows backup **active** with the initial sync **completed** and at least one **snapshot** with a recent timestamp.
-- After a restore, `new-rs0` returns to **goal state reached** with one **PRIMARY** and two **SECONDARY**, and the data matches the restored snapshot. Connect and spot-check:
+1. **Admin > Backup > Snapshot Storage** lists `fs-store`. Files exist on `opsmgr-1`:
 
-  ```bash
-  mongosh "mongodb://new-1.example.dev:27017/?replicaSet=new-rs0"
-  ```
+   ```bash
+   sudo ls /data/backup/fs-store
+   ```
 
-  ```javascript
-  show dbs
-  ```
+2. **Continuous Backup** shows `new-rs0` as **Active**, with a **Last Snapshot** timestamp.
+3. After the restore, `new-rs0` is at goal state with one PRIMARY and two SECONDARY.
+4. The test document is back. On the primary:
+
+   ```bash
+   mongosh --quiet "mongodb://localhost:27017/?replicaSet=new-rs0" --eval 'db.getSiblingDB("backup_test").marker.find().toArray()'
+   ```
+
+   Expected: one document with `note: "before snapshot"`.
 
 ## Troubleshooting
 
-- **"Unable to collect stats from the configured directory"**: two common causes. First, the value in the **HEAD directory** field must be a **plain path** (`/data/backup/head`) — not `<hostname>:/path/`. The `<hostname>:/path/` format belongs to the separate **Pre-Configure New Daemon** box on the standing Daemons page, not the Backup Initial Configuration wizard; entering it here makes the daemon check an invalid path. Second, the directory must exist and be owned by the Ops Manager user: `sudo mkdir -p /data/backup/head && sudo chown -R mongodb-mms:mongodb-mms /data/backup/head` (confirm with `ls -ld /data/backup/head`). After correcting either, click **Update** again; it can take up to ~5 minutes to re-check.
-- **Oplog store host unreachable / `ECONNREFUSED` on the oplog `mongod`**: the oplog `mongod` is likely bound to `127.0.0.1` only (the Application Database default), so it refuses connections by hostname/IP. Do not use the Application Database (`opsmgr-1:27017`) as the oplog store. Use the dedicated `mongod` from step 4, started with `--bind_ip localhost,<opsmgr-fqdn>`, and register it as `localhost:27018`. Verify with `mongosh "mongodb://localhost:27018/?directConnection=true" --eval "db.runCommand({ ping: 1 })"`.
-- **No snapshots appear**: confirm the Backup Daemon is running, the oplog store exists, and the file system store has **New Assignment Enabled** selected.
-- **Access errors writing snapshots**: confirm the snapshot store path is owned by `mongodb-mms:mongodb-mms` and has enough free space.
-- **Point-in-time restore time not available**: an oplog gap exists for that period. Choose a time within the restorable ranges the restore dialog shows. The oplog store keeps 24 hours by default.
-- **Restore target not selectable**: the target cluster must be managed by Ops Manager (Automation). Confirm `new-rs0` is healthy and managed.
-- **Queryable backup cannot query a snapshot**: it is compressed. Set the store's compression to off, and note Ops Manager does not compress file system snapshots for MongoDB FCV 6.0+ anyway.
+- **"Unable to collect stats from the configured directory".** Enter a plain path (`/data/backup/head`). Confirm the directory exists and is owned by `mongodb-mms` (`ls -ld /data/backup/head`). Click **Update** again and wait up to 5 minutes.
+- **Oplog store connection refused.** Check `sudo systemctl status mongod-oplog --no-pager` and the `ping` in step 2.
+- **Start is greyed out.** Activate the Backup function on the hosts (step 6). Confirm an oplog store exists.
+- **Take Snapshot Now is unavailable.** A snapshot is in progress. Wait for **Last Snapshot** to update.
+- **No snapshots.** Confirm the daemon is enabled, the oplog store exists, and `fs-store` has **New Assignment Enabled**.
+- **Errors writing snapshots.** Confirm `/data/backup/fs-store` is owned by `mongodb-mms` and has free space.
+- **Point-in-time option unavailable.** Not enough oplog history. Restore a snapshot instead.
+- **Restore target not listed.** The target must be managed by Automation and healthy.

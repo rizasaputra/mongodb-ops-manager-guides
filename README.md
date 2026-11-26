@@ -8,23 +8,26 @@ Follow them in order; the numbers indicate the intended sequence.
 
 | # | Guide | What it covers |
 |---|-------|----------------|
-| 00 | [Install Ops Manager](00-install-ops-manager.md) | Install Ops Manager and its Application Database on a single test host, including infrastructure (VMs, ports, FQDN, NTP). |
-| 05 | [Upgrade Ops Manager 8.0 to 9.0](05-upgrade-ops-manager.md) | Upgrade the single-host Ops Manager Application in place from the 8.0 series to 9.0 via RPM, then update the agents. |
-| 10 | [Provision a new replica set](10-provision-new.md) | Use Ops Manager automation to deploy a brand-new MongoDB replica set onto empty nodes (Project A). |
-| 20 | [Monitor new & test alerting](20-monitoring-new-and-alerting.md) | Enable monitoring on the new replica set, watch metrics, and configure/trigger an alert that notifies a Telegram bot via webhook. |
-| 25 | [Monitor existing & Performance Advisor](25-monitoring-existing.md) | Attach Ops Manager to an existing production replica set (Project B) for monitoring and Performance Advisor. |
-| 30 | [Change a parameter, no downtime](30-automation-no-downtime.md) | Change a running parameter (slow-query threshold) via automation and prove there is no downtime. |
-| 40 | [Native backup & restore](40-native-backup.md) | Back up and restore using Ops Manager's own native backup (file system store), no third-party platform. |
-| 45 | [Backup & restore (third-party / Dell)](45-backup-restore-third-party.md) | Back up production to a Dell PowerProtect DD appliance via Veritas/Cohesity, then restore into the new replica set. |
-| 50 | [Database audit log](50-database-audit-log.md) | Enable MongoDB Enterprise database auditing to see who read/wrote what at the operation level. |
-| 60 | [Uninstall Ops Manager (safe)](60-uninstall-ops-manager.md) | Tear down the test environment while keeping the production replica set running. |
+| 00 | [Install Ops Manager 9 and MongoDB 9](00-install-ops-manager.md) | Install Ops Manager 9.0 and its MongoDB 9.0 Application Database on a single test host. |
+| 10 | [Provision a new replica set](10-provision-new.md) | Use Ops Manager automation to deploy a MongoDB replica set onto empty nodes. |
+| 20 | [Monitoring and Performance Advisor](20-monitoring.md) | Activate monitoring, review metrics, and use Performance Advisor on slow queries. |
+| 25 | [Alerting (optional)](25-alerting.md) | Create a low-threshold alert, and optionally deliver it to a Telegram bot via webhook. |
+| 30 | [Automation](30-automation-no-downtime.md) | Change a running parameter through automation and prove there is no downtime. |
+| 40 | [Native backup & restore](40-native-backup.md) | Back up and restore with Ops Manager's native backup. |
+| 45 | [Backup & restore with Cohesity (optional)](45-backup-restore-cohesity.md) | Back up and restore with Cohesity DataProtect through Ops Manager's third-party backup integration. |
+| 50 | [Role-based access control](50-rbac.md) | MongoDB users and custom roles through automation, Ops Manager user roles, and API keys. |
+| 60 | [Encryption at rest](60-encryption-at-rest.md) | Encrypt `new-rs0` at rest with a rolling initial sync, and compare data files before and after. |
+| 70 | [Encryption in transit](70-tls.md) | Require TLS on MongoDB, and serve Ops Manager and Agent traffic over HTTPS. |
+| 80 | [Database audit log](80-database-audit-log.md) | Enable MongoDB Enterprise database auditing. |
+
+Prefixes ending in 5 are optional.
 
 ## Environment at a glance
 
-- **Ops Manager** 8.0 (8.0.8+ for third-party backup)
-- **MongoDB** 8.0 Enterprise
-- **OS** RHEL 9.4
-- A single test Ops Manager host (`opsmgr-1`) with two projects: **Project A** (new, test/lab) and **Project B** (existing production).
+- **Ops Manager** 9.0
+- **MongoDB** 9.0 Enterprise
+- **OS** RHEL 10
+- A single test Ops Manager host (`opsmgr-1`) and three empty nodes for the new replica set. No existing installation is assumed.
 
 ## Reading the guides
 
@@ -44,4 +47,3 @@ example `npx serve` if you prefer Node.)
 ## Notes
 
 - Guides use placeholders in `<angle-brackets>` for values you supply (hostnames, keys, versions). Replace them with your own.
-- Scenarios 3 and the backup half of scenario 4 touch real production — run those in an approved change window.

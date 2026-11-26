@@ -1,22 +1,27 @@
 # Product Overview
 
-This project is a collection of README markdown files that serve as tutorials for setting up and testing MongoDB Ops Manager.
+This project is a collection of README markdown files that serve as tutorials for installing and testing MongoDB 9 with MongoDB Ops Manager 9 from scratch.
 
 ## Purpose
 
-- Provide clear, step-by-step guides for installing, configuring, and testing MongoDB Ops Manager.
+- Provide clear, step-by-step guidelines for installing, configuring, and testing Ops Manager 9 and MongoDB 9.
 - Act as a reference that a reader can follow from top to bottom to get a working setup.
 - Serve as a self-contained environment setup guide so the reader does not need to go
   back and forth between MongoDB documentation pages while testing.
 
 ## What is being tested
 
-This project documents an end-to-end set of Ops Manager test scenarios: provisioning
-MongoDB from scratch, no-downtime automation changes, monitoring and Performance
-Advisor on an existing production system, backup to a Dell appliance and restore,
-native backup, database-level auditing, and finally safely uninstalling Ops Manager
-while keeping production running. See the testing-environment steering file for the
-full environment baseline and scenario list.
+This project documents an end-to-end set of Ops Manager 9 / MongoDB 9 test scenarios:
+installing Ops Manager, provisioning MongoDB from scratch, no-downtime automation
+changes, monitoring and alerting, third-party backup to Cohesity and restore, native
+backup, RBAC, encryption at rest and in transit, and database-level auditing. See the testing-environment steering file for the full
+environment baseline and scenario list.
+
+## Assumptions
+
+- There is NO existing installation. No pre-existing Ops Manager, MongoDB deployment,
+  or production system is assumed. Every guide starts from empty hosts.
+- Everything runs in a test/lab environment. Nothing here targets a live production system.
 
 ## Audience
 

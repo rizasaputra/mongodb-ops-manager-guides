@@ -111,6 +111,13 @@
       border-radius: 0 6px 6px 0;
     }
     #content blockquote p { margin: 0.4em 0; }
+    #content blockquote.alert-warning { border-left-color: #d97706; background: #fffbeb; }
+    #content blockquote.alert-caution { border-left-color: #dc2626; background: #fef2f2; }
+    #content blockquote.alert-note { border-left-color: #2563eb; background: #eff6ff; }
+    #content .alert-title { font-weight: 700; margin: 0 0 0.2em; }
+    #content blockquote.alert-warning .alert-title { color: #b45309; }
+    #content blockquote.alert-caution .alert-title { color: #b91c1c; }
+    #content blockquote.alert-note .alert-title { color: #1d4ed8; }
     #content a { color: var(--accent); }
     .loading, .error { color: var(--muted); font-style: italic; }
     .error { color: #b42318; }
@@ -130,16 +137,17 @@
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script>
     const GUIDES = [
-      { num: "00", file: "00-install-ops-manager.md", title: "Install Ops Manager" },
-      { num: "05", file: "05-upgrade-ops-manager.md", title: "Upgrade Ops Manager 8 to 9" },
+      { num: "00", file: "00-install-ops-manager.md", title: "Install Ops Manager 9 and MongoDB 9" },
       { num: "10", file: "10-provision-new.md", title: "Provision a new replica set" },
-      { num: "20", file: "20-monitoring-new-and-alerting.md", title: "Monitor new & test alerting" },
-      { num: "25", file: "25-monitoring-existing.md", title: "Monitor existing & Performance Advisor" },
-      { num: "30", file: "30-automation-no-downtime.md", title: "Change a parameter, no downtime" },
+      { num: "20", file: "20-monitoring.md", title: "Monitoring and Performance Advisor" },
+      { num: "25", file: "25-alerting.md", title: "Alerting (optional)" },
+      { num: "30", file: "30-automation-no-downtime.md", title: "Automation" },
       { num: "40", file: "40-native-backup.md", title: "Native backup & restore" },
-      { num: "45", file: "45-backup-restore-third-party.md", title: "Backup & restore (third-party / Dell)" },
-      { num: "50", file: "50-database-audit-log.md", title: "Database audit log" },
-      { num: "60", file: "60-uninstall-ops-manager.md", title: "Uninstall Ops Manager (safe)" },
+      { num: "45", file: "45-backup-restore-cohesity.md", title: "Backup with Cohesity (optional)" },
+      { num: "50", file: "50-rbac.md", title: "Role-based access control" },
+      { num: "60", file: "60-encryption-at-rest.md", title: "Encryption at rest" },
+      { num: "70", file: "70-tls.md", title: "Encryption in transit" },
+      { num: "80", file: "80-database-audit-log.md", title: "Database audit log" },
     ];
 
     const nav = document.getElementById("nav");
@@ -164,6 +172,19 @@
         if (!res.ok) throw new Error("HTTP " + res.status);
         const md = await res.text();
         content.innerHTML = marked.parse(md);
+        // Render GitHub-style alerts: > [!WARNING], > [!CAUTION], > [!NOTE]
+        content.querySelectorAll("blockquote").forEach((bq) => {
+          const p = bq.querySelector("p");
+          const m = p && p.innerHTML.match(/^\s*\[!(WARNING|CAUTION|NOTE)\]\s*(<br\s*\/?>)?\s*/i);
+          if (!m) return;
+          const kind = m[1].toLowerCase();
+          p.innerHTML = p.innerHTML.slice(m[0].length);
+          bq.classList.add("alert-" + kind);
+          const t = document.createElement("p");
+          t.className = "alert-title";
+          t.textContent = kind.charAt(0).toUpperCase() + kind.slice(1);
+          bq.insertBefore(t, bq.firstChild);
+        });
         content.scrollTop = 0;
         window.scrollTo(0, 0);
       } catch (e) {
