@@ -6,3 +6,11 @@
 .vscode/
 .idea/
 *.swp
+
+# Terraform (infra/)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log

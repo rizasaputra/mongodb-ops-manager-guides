@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+
+region                    = "<region>"            # for example "ap-southeast-3"
+aws_profile               = "<aws-cli-profile>"   # or remove to use the default credential chain
+project_tag               = "<project-tag>"       # value of the `project` tag on every resource
+name_prefix               = "<name-prefix>"       # security group name prefix
+vpc_name                  = "<vpc-name-tag>"
+public_subnet_name_prefix = "<public-subnet-name-prefix>"  # matches one public subnet per AZ
+key_name                  = "<ec2-key-pair-name>"
+admin_cidr                = "<your-public-ip>/32"

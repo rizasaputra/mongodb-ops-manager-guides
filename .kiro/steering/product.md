@@ -38,3 +38,7 @@ environment baseline and scenario list.
   code, so the project is still documentation-only in spirit. Serve it over HTTP
   (`python3 -m http.server`) since it fetches the markdown files.
 - Keep content practical and reproducible: every instruction should be something the reader can actually run or verify.
+- `infra/` holds Terraform for the author's AWS lab VMs. It is an author helper, not a guide:
+  do not add it to `README.md` or the `GUIDES` list in `index.html`, and do not reference
+  it from the guides. Guides stay written for on-premises VMs. `infra/` creates empty VMs
+  only; hostnames, time sync, and software installation stay in the guides.
